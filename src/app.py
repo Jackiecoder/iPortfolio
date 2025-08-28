@@ -44,6 +44,9 @@ def main():
         elif arg == "--ytd":
             Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Argument '--ytd' received")
             historical_ytd()
+        elif arg == "--test" or arg == "-t":
+            Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Argument '--test' received")
+            ip_client.test()
         elif arg == "--delete" or arg == "--del":
             Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Argument '--delete' received")
             date = sys.argv[2] if len(sys.argv) > 2 else None

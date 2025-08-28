@@ -197,6 +197,11 @@ class Util:
                 start_date = (date_obj - timedelta(days=7)).strftime("%Y-%m-%d")
                 end_date = (date_obj + timedelta(days=1)).strftime("%Y-%m-%d")
                 Util.log(f"start_date: {start_date}, end_date: {end_date}")
+
+                # if ticker == "BTC-USD":
+                Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "fetch_and_store_price", f"ticker: {ticker}, start_date: {start_date}, end_date: {end_date}")
+                exit(0)
+
                 # ticker = "VOO"
                 # yf.download [start_date, end_date), start_date is included, end_date is excluded
                 # https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html#yfinance.download
@@ -409,7 +414,22 @@ class Util:
             if ticker in tickers:
                 return cat
         raise ValueError(f"Ticker {ticker} not found in any category.")
+
+    @staticmethod
+    def get_categories_include_deprecated():
+        """
+        include deprecated tickers
+        """
+        return CATEGORIES_INCLUDE_DEPRECATED
     
+    @staticmethod
+    def get_cat_for_ticker_include_deprecated(ticker):
+        for cat, tickers in CATEGORIES_INCLUDE_DEPRECATED.items():
+            if ticker in tickers:
+                return cat
+        raise ValueError(f"Ticker {ticker} not found in any category.")
+    
+
     @staticmethod
     def get_date_before(date:str, days:int) -> str:
         date_obj = datetime.strptime(date, "%Y-%m-%d")
@@ -440,3 +460,19 @@ class Util:
         # Write the log entry to the file
         with open(log_file, "a") as f:
             f.write(log_entry)
+    
+    @staticmethod
+    def round(value, precision=2):
+        """
+        Rounds a value to the specified precision.
+        
+        Parameters:
+        - value (float): The value to round.
+        - precision (int): The number of decimal places to round to (default is 2).
+        
+        Returns:
+        - float: The rounded value.
+        """
+        if value < 10:
+            precision += 1  # Increase precision for small values
+        return round(value, precision)

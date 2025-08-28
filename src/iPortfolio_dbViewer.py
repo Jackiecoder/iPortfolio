@@ -39,27 +39,36 @@ class DatabaseViewer:
         with open(filename, 'w') as f:
             f.write(table)
 
+    def _save_df_to_csv(self, query, filename):
+        df = self._fetch_data(query)
+        df.to_csv(filename, index=False)
+
     def save_transactions_to_csv(self, filename):
+        query = "SELECT * FROM transactions ORDER BY date DESC"
+        self._save_df_to_csv(query, filename)
+
+    def save_transactions_to_csv_tabulate(self, filename):
+        """使用 tabulate 格式化并保存 transactions 表到 CSV 文件"""
         query = "SELECT * FROM transactions ORDER BY date DESC"
         keys = ["Date", "Ticker", "Source", "Cost", "Quantity", "Cost Basis"]
         self._save_tabulate_to_csv(query, keys, filename)
 
-    def save_stock_data_to_csv(self, filename):
+    def save_stock_data_to_csv_tabulate(self, filename):
         query = "SELECT * FROM stock_data ORDER BY date DESC"
         keys = ["Date", "Ticker", "Cost Basis", "Total Quantity"]
         self._save_tabulate_to_csv(query, keys, filename)    
 
-    def save_daily_cash_to_csv(self, filename):
+    def save_daily_cash_to_csv_tabulate(self, filename):
         query = "SELECT * FROM daily_cash ORDER BY date DESC"
         keys = ["Date", "Cash Balance"]
         self._save_tabulate_to_csv(query, keys, filename)
 
-    def save_daily_prices_to_csv(self, filename):
+    def save_daily_prices_to_csv_tabulate(self, filename):
         query = "SELECT * FROM daily_prices ORDER BY date DESC"
         keys = ["Date", "Ticker", "Price"]
         self._save_tabulate_to_csv(query, keys, filename)
 
-    def save_realized_gain_to_csv(self, filename):
+    def save_realized_gain_to_csv_tabulate(self, filename):
         query = "SELECT * FROM realized_gains ORDER BY date DESC"
         keys = ["Date", "Ticker", "Gain"]
         self._save_tabulate_to_csv(query, keys, filename)

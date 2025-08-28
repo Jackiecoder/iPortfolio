@@ -40,6 +40,10 @@ e.g.
 
 `docker-compose exec app /bin/bash ./app.sh`
 
+`docker-compose down`
+
+`docker-compose exec app python3 ./src/app.py -d`
+
 ## TODO  
 1. Total period should be the holding period. e.g. holding stock A from day1 to day10, and then from day100 to day110. Then total period should be 20 days, instead of 110 days. 
 

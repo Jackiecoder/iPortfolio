@@ -10,6 +10,16 @@ TEMP_PRICE_MAP = {}
 
 class DbAccessor:
     @staticmethod
+    def get_accumulated_cost(ticker, date):
+        """
+        Returns the accumulated (total) cost for a given ticker from all records in the transaction table.
+        """
+        with sqlite3.connect("portfolio.db") as db_conn:
+            query = 'SELECT accumulated_cost FROM transactions WHERE ticker = ? AND cost > 0 AND date <= ? ORDER BY date DESC LIMIT 1'
+            result = db_conn.execute(query, (ticker, date)).fetchone()
+            return result[0] if result and result[0] is not None else 0
+        
+    @staticmethod
     def get_all_tickers():
         with sqlite3.connect("portfolio.db") as db_conn:
             query = "SELECT DISTINCT ticker FROM stock_data"
@@ -56,31 +66,34 @@ class DbAccessor:
                 and the lastest price will be today's price if today is already closed, 
                 otherwise the last open date price will be saved.
         """
-        if ticker in CRYPTO_TICKERS:
-            # if it's crypto, only save price if today > date, otherwise price will fetch on the fly
-            today = Util.get_today_est_str()
-            if today > date:
-                db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+        print(f"Saving price to db for {ticker} on {date}...")
+        db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
                                 (date, ticker, last_valid_price))
-            else:
-                # update the TEMP_PRICE_MAP
-                if date not in TEMP_PRICE_MAP:
-                    TEMP_PRICE_MAP[date] = {}
-                TEMP_PRICE_MAP[date][ticker] = last_valid_price
-        else:
-            is_market_open = Util.is_market_open(date)
-            if is_market_open == False:
-                # if market is close and ticker is not crypto, this date will NOT have price data,
-                # We will use the last_valid_price
-                db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
-                                (date, ticker, last_valid_price))
-            else:
-                # if market is open, save the last valid price to last valid date
-                if date not in TEMP_PRICE_MAP:
-                    TEMP_PRICE_MAP[date] = {}
-                TEMP_PRICE_MAP[date][ticker] = last_valid_price
-                db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
-                                (last_valid_date, ticker, last_valid_price))
+        # if ticker in CRYPTO_TICKERS:
+        #     # if it's crypto, only save price if today > date, otherwise price will fetch on the fly
+        #     today = Util.get_today_est_str()
+        #     if today > date:
+        #         db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+        #                         (date, ticker, last_valid_price))
+        #     else:
+        #         # update the TEMP_PRICE_MAP
+        #         if date not in TEMP_PRICE_MAP:
+        #             TEMP_PRICE_MAP[date] = {}
+        #         TEMP_PRICE_MAP[date][ticker] = last_valid_price
+        # else:
+        #     is_market_open = Util.is_market_open(date)
+        #     if is_market_open == False:
+        #         # if market is close and ticker is not crypto, this date will NOT have price data,
+        #         # We will use the last_valid_price
+        #         db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+        #                         (date, ticker, last_valid_price))
+        #     else:
+        #         # if market is open, save the last valid price to last valid date
+        #         if date not in TEMP_PRICE_MAP:
+        #             TEMP_PRICE_MAP[date] = {}
+        #         TEMP_PRICE_MAP[date][ticker] = last_valid_price
+        #         db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+        #                         (last_valid_date, ticker, last_valid_price))
 
     @staticmethod
     def _fetch_and_store_price_helper(db_conn, ticker, date):
@@ -99,28 +112,17 @@ class DbAccessor:
             print(f"Fetching price for {ticker} on {date}...")
             date_obj = datetime.strptime(date, "%Y-%m-%d")
             start_date = (date_obj - timedelta(days=7)).strftime("%Y-%m-%d")
-            end_date = (date_obj + timedelta(days=1)).strftime("%Y-%m-%d")
+            end_date = (date_obj + timedelta(days=2)).strftime("%Y-%m-%d") # the end date is exclusive, +2 will cover the next day
+            # E.g. for 2025-05-21, yfinance will provide today's price as 2025-05-22's close price
 
             # yf.download [start_date, end_date), start_date is included, end_date is excluded
             # https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html#yfinance.download
-            history = yf.download(ticker, start=start_date, end=end_date)
+            history = yf.download(ticker, start=start_date, end=end_date, auto_adjust=False)
 
-            # TODO: 对于crypto来说，如果是latest price, 需要不同的workflow
-            #  比如现在是5/08，得到
-            # Price              Close          High           Low          Open       Volume
-            # Ticker           BTC-USD       BTC-USD       BTC-USD       BTC-USD      BTC-USD
-            # Date                                                                           
-            # 2025-05-01  96492.335938  97437.960938  94153.632812  94212.859375  32875889623
-            # 2025-05-02  96910.070312  97905.898438  96375.945312  96494.968750  26421924677
-            # 2025-05-03  95891.796875  96943.882812  95821.289062  96904.632812  15775154889
-            # 2025-05-04  94315.976562  96318.921875  94173.429688  95877.187500  18198688416
-            # 2025-05-05  94748.054688  95193.187500  93566.265625  94319.562500  25816260327
-            # 2025-05-06  96802.476562  96889.179688  93399.859375  94748.382812  26551275827
-            # 2025-05-08  99306.484375  99386.750000  96940.203125  97037.687500  47684251648
-            # 这里应该用05/08的close price
-
+            # DEBUG PURPOSE: if price has issue, uncomment following lines
             # Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", f"Price data fetched for {ticker} on {date}: \n{history}")
             # exit(0)
+            
             if history.empty:
                 raise ValueError(f"No price data found for {ticker} on {date}")
 
@@ -131,13 +133,14 @@ class DbAccessor:
 
             is_market_open = Util.is_market_open(date)
             today = Util.get_today_est_str()
-            if ticker in CRYPTO_TICKERS or (ticker not in CRYPTO_TICKERS and is_market_open == True):
+            if ticker not in CRYPTO_TICKERS and is_market_open == False:
+                DbAccessor._save_price_to_db(db_conn, date, ticker, last_valid_price, last_valid_date)
+            elif ticker in CRYPTO_TICKERS or (ticker not in CRYPTO_TICKERS and is_market_open == True):
                 # if it's crypto, only save price if today > date, otherwise price will fetch on the fly
                 # if market is close, means this date will NOT have price data, 
                 # then just save the last open date, price to db
                 if today > date:
                     DbAccessor._save_price_to_db(db_conn, date, ticker, last_valid_price, last_valid_date)
-
 
             TEMP_PRICE_MAP[date] = TEMP_PRICE_MAP.get(date, {})
             TEMP_PRICE_MAP[date][ticker] = last_valid_price
@@ -147,7 +150,6 @@ class DbAccessor:
         except Exception as e:
             Util.log(f"Error fetching price for {ticker} on {date}: {e}")
             return None
-
 
     @staticmethod
     def bulk_fetch_and_store_price(ticker, dates: list):

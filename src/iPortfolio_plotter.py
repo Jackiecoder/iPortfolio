@@ -147,9 +147,6 @@ class Plotter:
 
         self._plot_line_chart_util(latest_cost, total_profits, dates, file_name, time_str)
 
-
-
-
     def plot_line_chart_with_all_dates(self, file_name, end_date, time_period, time_str):
         total_values = []
         total_costs = []
@@ -223,7 +220,6 @@ class Plotter:
         # Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", f"final target dates: len: {len(target_dates)}, {target_dates}")
 
         self._plot_line_chart_with_all_dates_util(latest_cost, total_profits, target_dates, file_name, time_str, max_profit=max_profit, min_profit=min_profit)
-
 
     def plot_ticker_line_chart(self, file_name, ticker, time_period, time_str, number_of_points=NUM_OF_PLOT):
         total_values = []

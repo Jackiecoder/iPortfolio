@@ -23,19 +23,23 @@ def view_database():
     print(f"{title_line} Saving database to CSV... {title_line}")
     viewer = DatabaseViewer()
     viewer.save_transactions_to_csv(f"{DBVIEWER_PATH}transactions.csv")
-    viewer.save_stock_data_to_csv(f"{DBVIEWER_PATH}stock_data.csv")
-    viewer.save_daily_cash_to_csv(f"{DBVIEWER_PATH}daily_cash.csv")
-    viewer.save_daily_prices_to_csv(f"{DBVIEWER_PATH}daily_prices.csv")
-    viewer.save_realized_gain_to_csv(f"{DBVIEWER_PATH}realized_gains.csv")
+    viewer.save_transactions_to_csv_tabulate(f"{DBVIEWER_PATH}transactions_tabulate.csv")
+    viewer.save_stock_data_to_csv_tabulate(f"{DBVIEWER_PATH}stock_data_tabulate.csv")
+    viewer.save_daily_cash_to_csv_tabulate(f"{DBVIEWER_PATH}daily_cash_tabulate.csv")
+    viewer.save_daily_prices_to_csv_tabulate(f"{DBVIEWER_PATH}daily_prices_tabulate.csv")
+    viewer.save_realized_gain_to_csv_tabulate(f"{DBVIEWER_PATH}realized_gains_tabulate.csv")
     viewer.close()
 
-def clear_table():
+def clear_table(table_name=None):
     print(f"{title_line} Clearing tables... {title_line}")
     db_loader = DbPopulator()
-    db_loader.clear_table("transactions")
-    db_loader.clear_table("stock_data")
-    db_loader.clear_table("daily_cash")
-    db_loader.clear_table("realized_gains")
+    if table_name:
+        db_loader.clear_table(table_name)
+    else:
+        db_loader.clear_table("transactions")
+        db_loader.clear_table("stock_data")
+        db_loader.clear_table("daily_cash")
+        db_loader.clear_table("realized_gains")
 
 def plot_line_chart():
     print(f"{title_line} Plotting line chart... {title_line}")
@@ -120,7 +124,7 @@ def display_portfolio_ror_latest():
 
     yyyy, mm, dd, time = Util.get_current_time_est_str().split("-")
     today = f"{yyyy}-{mm}-{dd}"
-    ror_df, summary_df, cat_df, compare_df = asset_dashboard.calculate_ror(today)
+    ror_df, summary_df, cat_df, compare_df, halloffame_df = asset_dashboard.calculate_ror(today)
 
     hour, minute, second = time.split(":")
     print(f"Generating rate of return chart for {yyyy}-{mm}-{dd}...")
@@ -138,9 +142,14 @@ def display_portfolio_ror_latest():
                         title=f"Portfolio Category {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
     
     print(f"Generating compare summary for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_df_as_png(ori_df = compare_df, 
+    asset_dashboard.save_compare_df_as_png(ori_df = compare_df, 
                         filename=path + f"9999-99-99_Compare.png",
                         title=f"Portfolio Compare {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
+
+    print(f"Generating hall of fame summary for {yyyy}-{mm}-{dd}...")
+    asset_dashboard.save_halloffame_df_as_png(ori_df = halloffame_df,
+                        filename=path + f"9999-99-99_HallOfFame.png",
+                        title=f"Portfolio Hall of Fame {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
 
 # def display_ticker_ror():
 #     print("{title_line} Displaying ticker ror... {title_line}")
@@ -148,9 +157,14 @@ def display_portfolio_ror_latest():
 #     ror_plotter.plot_all_tickers()
 
 def test():
-    dbv = DatabaseViewer()
-    pdu = PortfolioDisplayerUtil()
-    pdu.clear_daily_prices(date="2024-12-16", before=False)
-    dbv.save_daily_prices_to_csv("./test_daily_prices_1.csv")
+    # dbv = DatabaseViewer()
+    # pdu = PortfolioDisplayerUtil()
+    # pdu.clear_daily_prices(date="2024-12-16", before=False)
+    # dbv.save_daily_prices_to_csv("./test_daily_prices_1.csv")
     # pdu.fetch_and_store_price("NVDA", "2024-12-15")
     # dbv.save_daily_prices_to_csv("./test_daily_prices_2.csv")
+    asset_dashboard = AssetDashboard()
+    yyyy, mm, dd, time = Util.get_current_time_est_str().split("-")
+    today = f"{yyyy}-{mm}-{dd}"
+    ror_df, summary_df, cat_df, compare_df, halloffame_df = asset_dashboard.calculate_ror(today)
+    print(halloffame_df)

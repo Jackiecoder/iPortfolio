@@ -18,6 +18,7 @@ class DbPopulator:
         self._create_tables()
         self.stock_splits = self._load_stock_splits(f'{TRANSACTIONS_PATH}stock_split.csv')
         self.transactions = {}
+        self.accumulated_cost_table = {} # {ticker: accumulated_cost}
 
     def _create_tables(self):
         with self.conn:
@@ -31,6 +32,7 @@ class DbPopulator:
                     cost REAL,
                     quantity REAL,
                     cost_basis REAL,
+                    accumulated_cost REAL DEFAULT 0,
                     PRIMARY KEY (date, ticker, source)
                 )
             """)
@@ -142,10 +144,11 @@ class DbPopulator:
         # Since the caller already merge the transactions with same date, ticker and source,
         # we don't need to check for duplicates here.
         cost_basis = cost / quantity if quantity != 0 else 0
+        self.accumulated_cost_table[ticker] = self.accumulated_cost_table.get(ticker, 0) + cost if cost > 0 else self.accumulated_cost_table.get(ticker, 0)
         self.conn.execute("""
-            INSERT INTO transactions (date, ticker, source, cost, quantity, cost_basis)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (date, ticker, source, cost, quantity, cost_basis))
+            INSERT INTO transactions (date, ticker, source, cost, quantity, cost_basis, accumulated_cost)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (date, ticker, source, cost, quantity, cost_basis, self.accumulated_cost_table[ticker]))
 
     def _update_stock_data(self, date, ticker, source, tran_cost, tran_quantity):
         transaction_type = self._validate_transaction(tran_cost, tran_quantity)
@@ -174,6 +177,7 @@ class DbPopulator:
             total_cost = round(cost_basis * quantity + tran_cost, 8)
             quantity += tran_quantity
             cost_basis = round(total_cost / quantity, 8) if quantity != 0 else 0
+            # self.accumulated_cost_table[ticker] = self.accumulated_cost_table.get(ticker, 0) + tran_cost
             #Util.log(f"Process BUY operation. Total cost: {total_cost}, quantity: {quantity}")
         elif transaction_type == TRANSACTIONS.SELL:
             # SELL, update quantity 
@@ -187,6 +191,7 @@ class DbPopulator:
             total_cost = round(cost_basis * quantity + tran_cost, 8)
             quantity += tran_quantity
             cost_basis = round(total_cost / quantity, 8) if quantity != 0 else 0
+            # self.accumulated_cost_table[ticker] = self.accumulated_cost_table.get(ticker, 0) + tran_cost
             #Util.log(f"Process TRANSACTION FEE operation. Total cost: {total_cost}, cost basis: {cost_basis}")
         elif transaction_type == TRANSACTIONS.CRYPTO_FEE:
             # CRYPTO FEE, update quantity and cost_basis
@@ -354,10 +359,10 @@ class DbPopulator:
         """
         try:
             with self.conn:
-                self.conn.execute(f"DELETE FROM {table_name}")
-            print(f"All data from table '{table_name}' has been cleared.")
+                self.conn.execute(f"DROP TABLE IF EXISTS {table_name}")
+            print(f"Table '{table_name}' has been dropped.")
         except sqlite3.Error as e:
-            print(f"Error clearing table '{table_name}': {e}")
+            print(f"Error dropping table '{table_name}': {e}")
 
     def close(self):
         self.conn.close()
