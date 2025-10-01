@@ -2,6 +2,7 @@ from iPortfolio_dbAccessor import DbAccessor
 from datetime import datetime
 from iPortfolio_util import Util
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
 
 FILE_NAME = __file__
@@ -623,13 +624,70 @@ class AssetDashboard:
         if col_rename_map:
             df.rename(columns=col_rename_map, inplace=True)
 
+        # --- Calculate category percentage for each ticker row ---
+        # Find category summary rows
+        cat_rows = {}
+        if "Category" in df.columns:
+            for idx, row in df.iterrows():
+                if str(row["Ticker"]).startswith("Category: "):
+                    cat = row["Category"]
+                    cat_rows[cat] = idx
+
+        # Add per_in_cat column (portfolio% / category%) and format Portfolio (%)
+        def format_portfolio_percent(row):
+            ticker = str(row["Ticker"])
+            # For category summary rows, round Portfolio (%) to 2 decimal places
+            if ticker.startswith("Category: "):
+                val = row["Portfolio (%)"]
+                if val not in [None, "", np.nan]:
+                    return round(val, 2)
+                else:
+                    return val
+            if ticker in ["Total", "Other"]:
+                return row["Portfolio (%)"]
+            cat = row["Category"] if "Category" in row else None
+            port_pct = row["Portfolio (%)"]
+            cat_pct = None
+            per_in_cat = None
+            # Find category percentage
+            if cat in cat_rows:
+                cat_row = df.iloc[cat_rows[cat]]
+                cat_pct = cat_row["Portfolio (%)"]
+                # Avoid division by zero
+                if cat_pct not in [None, "", 0, 0.0, np.nan]:
+                    try:
+                        per_in_cat = port_pct / cat_pct if cat_pct else None
+                    except Exception:
+                        per_in_cat = None
+            # Format
+            if port_pct not in [None, "", np.nan]:
+                port_pct_str = f"{port_pct:.2f}%"
+            else:
+                port_pct_str = ""
+            if cat_pct not in [None, "", np.nan]:
+                cat_pct_str = f"{cat_pct:.2f}%"
+            else:
+                cat_pct_str = ""
+            if per_in_cat not in [None, "", np.nan]:
+                per_in_cat_str = f"{per_in_cat*100:.2f}%"
+            else:
+                per_in_cat_str = ""
+            # Only show if all are available
+            if port_pct_str and per_in_cat_str:
+                return f"{port_pct_str} ({per_in_cat_str})"
+            elif port_pct_str and cat_pct_str:
+                return f"{port_pct_str}"
+            else:
+                return port_pct_str
+
+        if "Portfolio (%)" in df.columns:
+            df["Portfolio (%)"] = df.apply(format_portfolio_percent, axis=1)
+
         for column in df.columns:
             if pd.api.types.is_numeric_dtype(df[column]):
-                # 保留两位小数并添加千分位分隔符
                 df[column] = df[column].apply(lambda x: f"{x:,.2f}" if pd.notnull(x) else "")
 
-        # 创建 Matplotlib 表格
-        fig, ax = plt.subplots(figsize=(12, len(df) * 0.5))  # 动态调整高度
+        fig, ax = plt.subplots(figsize=(12, len(df) * 0.5))
         ax.axis('tight')
         ax.axis('off')
         table = plt.table(cellText=df.values,
@@ -637,7 +695,6 @@ class AssetDashboard:
                           loc='center',
                           cellLoc='center')
 
-        # set *d% columns
         percent_columns = [col for col in df.columns if col.endswith("d%")]
         percent_columns += ["Rate of Return (%)", "Total Profit", "YTD%", "YTDp", "Investment ror(%)", "PRV%", "PRVp", "RoR(%)"]
         percent_columns += [col for col in df.columns if col.endswith("dp")]
@@ -645,12 +702,11 @@ class AssetDashboard:
         percent_indices = [df.columns.get_loc(col) for col in percent_columns]
 
         for (row, col), cell in table.get_celld().items():
-            if row == 0:  # 跳过标题行
+            if row == 0:
                 cell.set_fontsize(12)
                 cell.set_text_props(weight='bold')
             else:
                 cell.set_fontsize(10)
-                # 高亮 category 汇总行和 Total 行
                 if str(df.iloc[row-1]["Ticker"]).startswith("Category: "):
                     cell.set_facecolor("#f8e19b")
                     cell.set_text_props(weight='bold')
@@ -658,7 +714,7 @@ class AssetDashboard:
                         value = df.iloc[row - 1, col]
                         if pd.notnull(value) and value != '':
                             try:
-                                numeric_value = float(value.replace(",", ""))
+                                numeric_value = float(str(value).replace("%","").replace(",", ""))
                                 if numeric_value > 0:
                                     cell.set_text_props(color="green")
                                 elif numeric_value < 0:
@@ -672,7 +728,7 @@ class AssetDashboard:
                         value = df.iloc[row - 1, col]
                         if pd.notnull(value) and value != '':
                             try:
-                                numeric_value = float(value.replace(",", ""))
+                                numeric_value = float(str(value).replace("%","").replace(",", ""))
                                 if numeric_value > 0:
                                     cell.set_text_props(color="#008000")
                                 elif numeric_value < 0:
@@ -683,7 +739,7 @@ class AssetDashboard:
                     value = df.iloc[row - 1, col]
                     if pd.notnull(value) and value != '':
                         try:
-                            numeric_value = float(value.replace(",", ""))
+                            numeric_value = float(str(value).replace("%","").replace(",", ""))
                             if numeric_value > 0:
                                 cell.set_text_props(color="green")
                             elif numeric_value < 0:
