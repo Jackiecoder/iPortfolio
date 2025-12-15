@@ -75,3 +75,54 @@ e.g.
 | Date | Ticker | Price |
 | --- | ---     |  -- | 
 | 2024-03-01 | XXX | 5000.00 | 
+
+<!-- ## Calculation
+### Definition
+1. Total profit (current profit) 
+```
+total profit = total value - total invest 
+```
+2. Rate of Return (RoR)
+```
+ROR = total profit / total invest
+```
+3. Previous profit (PRV Profit), the return at the end of the last year
+Previous investment (PRV Invest), the cost at the end of the last year
+```
+PRV Profit = Total value at end of the last year - total invest at end of the last year
+```
+
+4. Previous% , the rate of return before the beginning of this year
+```
+PRV% = PRV Profit / PRV Invest
+```
+
+4. YTD profit, the return during this year
+```
+YTD Profit = Total profit - PRV profit
+```
+
+YTD%, the rate of return during this year
+```
+
+```
+
+
+### Output
+
+1. 
+```
+
+```
+
+2. PRV, 
+```
+PRV = (current value at end of last year / current invest at end of last year)
+```
+
+3. YTD, the return during this year
+
+3.1 YTD profit, the profit during this year
+```
+YTD profit = 
+``` -->
