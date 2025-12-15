@@ -66,9 +66,16 @@ class DbAccessor:
                 and the lastest price will be today's price if today is already closed, 
                 otherwise the last open date price will be saved.
         """
-        print(f"Saving price to db for {ticker} on {date}...")
-        db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
-                                (date, ticker, last_valid_price))
+        print(f"Saving price to db for {ticker} on {date}... price={last_valid_price}")
+        try:
+            db_conn.execute("INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+                                    (date, ticker, last_valid_price))
+            db_conn.commit()  # Commit to persist the data
+            # Verify the insert worked
+            verify = db_conn.execute("SELECT price FROM daily_prices WHERE date=? AND ticker=?", (date, ticker)).fetchone()
+            print(f"  -> Verified in DB: {verify}")
+        except Exception as e:
+            print(f"  -> ERROR saving to db: {e}")
         # if ticker in CRYPTO_TICKERS:
         #     # if it's crypto, only save price if today > date, otherwise price will fetch on the fly
         #     today = Util.get_today_est_str()
@@ -165,9 +172,46 @@ class DbAccessor:
         with sqlite3.connect("portfolio.db") as db_conn:
             price = DbAccessor._fetch_and_store_price_helper(db_conn, ticker, date)
             return price
+
+    @staticmethod
+    def _fetch_price_only(ticker, date: str):
+        """
+        Fetch price from Yahoo Finance without saving to database.
+        Used by DbPopulator which has its own connection and will save the price itself.
+        This avoids "database is locked" errors from concurrent connections.
+        """
+        try:
+            print(f"Fetching price for {ticker} on {date}...")
+            date_obj = datetime.strptime(date, "%Y-%m-%d")
+            start_date = (date_obj - timedelta(days=7)).strftime("%Y-%m-%d")
+            end_date = (date_obj + timedelta(days=2)).strftime("%Y-%m-%d")
+            
+            history = yf.download(ticker, start=start_date, end=end_date, auto_adjust=False)
+            
+            if history.empty:
+                raise ValueError(f"No price data found for {ticker} on {date}")
+            
+            price_series = history['Close']
+            last_valid_price = list(round(price_series.iloc[-1], 8))[0]
+            
+            return last_valid_price
+            
+        except Exception as e:
+            Util.log(f"Error fetching price for {ticker} on {date}: {e}")
+            return None
         
     @staticmethod
     def get_cash_balance():
+        """
+        Get the latest cash balance from the daily_cash table.
+        
+        With TWR (Time-Weighted Return), only the latest cash balance is needed
+        for portfolio percentage calculations. Cash is excluded from TWR 
+        calculations since it doesn't generate returns.
+        
+        Returns:
+            float: The latest cash balance, or 0.0 if no records exist
+        """
         with sqlite3.connect("portfolio.db") as db_conn:
             cash_balance = db_conn.execute("""
                 SELECT ROUND(cash_balance, 2) 
@@ -210,3 +254,173 @@ class DbAccessor:
             else:
                 print(f"Deleted {x.rowcount} daily prices for date: {date}")
             db_conn.commit()
+
+    @staticmethod
+    def get_twr(level, name, start_date, end_date):
+        """
+        Calculate Time-Weighted Return between two dates using period returns.
+        
+        TWR = (1+PR1) * (1+PR2) * ... * (1+PRn) - 1
+        
+        Args:
+            level: 'ticker', 'category', or 'portfolio'
+            name: ticker symbol, category name, or 'TOTAL'
+            start_date: Start of period (e.g., '2024-01-01')
+            end_date: End of period (e.g., '2024-12-31')
+        
+        Returns:
+            TWR as a decimal (e.g., 0.15 for 15%), or None if no data
+        """
+        with sqlite3.connect("portfolio.db") as db_conn:
+            # Get all period returns where end_date falls within the range
+            query = """
+                SELECT period_return 
+                FROM period_returns 
+                WHERE level = ? AND name = ? 
+                AND end_date > ? AND end_date <= ?
+                ORDER BY end_date ASC
+            """
+            results = db_conn.execute(query, (level, name, start_date, end_date)).fetchall()
+            
+            if not results:
+                return None
+            
+            # Calculate TWR: (1+PR1) * (1+PR2) * ... * (1+PRn) - 1
+            twr = 1.0
+            for (pr,) in results:
+                if pr is not None:
+                    twr *= (1 + pr)
+            
+            return twr - 1
+    
+    @staticmethod
+    def get_twr_with_current_value(level, name, start_date, end_date):
+        """
+        Calculate TWR that includes the return from the last transaction date to end_date.
+        This is useful when end_date is the current date and there may not be a period_return
+        record for the latest period.
+        
+        Args:
+            level: 'ticker', 'category', or 'portfolio'
+            name: ticker symbol, category name, or 'TOTAL'
+            start_date: Start of period
+            end_date: End of period (typically today)
+        
+        Returns:
+            TWR as a decimal, or None if no data
+        """
+        with sqlite3.connect("portfolio.db") as db_conn:
+            # First get the stored TWR
+            stored_twr = DbAccessor.get_twr(level, name, start_date, end_date)
+            
+            # Get the last period return's end_date for this level/name
+            query = """
+                SELECT end_date, end_value
+                FROM period_returns 
+                WHERE level = ? AND name = ?
+                ORDER BY end_date DESC LIMIT 1
+            """
+            last_record = db_conn.execute(query, (level, name)).fetchone()
+            
+            if not last_record:
+                return stored_twr
+            
+            last_pr_date, last_value = last_record
+            
+            # If the last period return is already at or past end_date, just return stored TWR
+            if last_pr_date >= end_date:
+                return stored_twr
+            
+            # Otherwise, we need to calculate the additional return from last_pr_date to end_date
+            # This requires getting current prices and calculating the return
+            # For now, return the stored TWR (the dashboard will handle the final period)
+            return stored_twr
+
+    @staticmethod
+    def get_mwr(level, name, start_date, end_date):
+        """
+        Calculate Money-Weighted Return between two dates using period returns.
+        
+        MWR = (end_value / (start_value + total_cash_flow)) - 1
+        
+        Args:
+            level: 'ticker', 'category', or 'portfolio'
+            name: ticker symbol, category name, or 'TOTAL'
+            start_date: Start of period (e.g., '2024-01-01')
+            end_date: End of period (e.g., '2024-12-31')
+        
+        Returns:
+            MWR as a decimal (e.g., 0.15 for 15%), or None if no data
+        """
+        with sqlite3.connect("portfolio.db") as db_conn:
+            # Get the first period to get initial start_value
+            first_period_query = """
+                SELECT start_value
+                FROM period_returns 
+                WHERE level = ? AND name = ? 
+                AND end_date > ? AND end_date <= ?
+                ORDER BY end_date ASC
+                LIMIT 1
+            """
+            first_result = db_conn.execute(first_period_query, (level, name, start_date, end_date)).fetchone()
+            
+            if not first_result:
+                return None
+            
+            initial_start_value = first_result[0] if first_result[0] else 0
+            
+            # Get the last period to get final end_value
+            last_period_query = """
+                SELECT end_value
+                FROM period_returns 
+                WHERE level = ? AND name = ? 
+                AND end_date > ? AND end_date <= ?
+                ORDER BY end_date DESC
+                LIMIT 1
+            """
+            last_result = db_conn.execute(last_period_query, (level, name, start_date, end_date)).fetchone()
+            
+            if not last_result:
+                return None
+            
+            final_end_value = last_result[0] if last_result[0] else 0
+            
+            # Sum all cash flows during the period
+            cash_flow_query = """
+                SELECT COALESCE(SUM(cash_flow), 0)
+                FROM period_returns 
+                WHERE level = ? AND name = ? 
+                AND end_date > ? AND end_date <= ?
+            """
+            cash_flow_result = db_conn.execute(cash_flow_query, (level, name, start_date, end_date)).fetchone()
+            total_cash_flow = cash_flow_result[0] if cash_flow_result and cash_flow_result[0] else 0
+            
+            # Calculate MWR: (end_value / (start_value + cash_flow)) - 1
+            denominator = initial_start_value + total_cash_flow
+            if denominator <= 0:
+                return None
+            
+            mwr = (final_end_value / denominator) - 1
+            return mwr
+
+    @staticmethod
+    def get_cash_flow_for_period(ticker, start_date, end_date):
+        """
+        Get the net cash flow (money invested) for a ticker during a period.
+        
+        Args:
+            ticker: Ticker symbol
+            start_date: Start of period (exclusive)
+            end_date: End of period (inclusive)
+        
+        Returns:
+            Net cash flow (positive = buy, negative = sell)
+        """
+        with sqlite3.connect("portfolio.db") as db_conn:
+            query = """
+                SELECT COALESCE(SUM(cost), 0)
+                FROM transactions
+                WHERE ticker = ? AND date > ? AND date <= ?
+            """
+            result = db_conn.execute(query, (ticker, start_date, end_date)).fetchone()
+            return result[0] if result else 0

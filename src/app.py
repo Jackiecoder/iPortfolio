@@ -5,18 +5,25 @@ from iPortfolio_util import Util
 import inspect
 import sys
 
-def daily_dashboard_and_line():
-    Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Executing daily_dashboard_and_line")
+def daily_dashboard():
+    """
+    Generate daily dashboard with three tables:
+    1. YTD Investment Table
+    2. Previous Investment Table
+    3. Hall of Fame Table
+    """
+    Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Executing daily_dashboard")
     print("Welcome to Portfolio Manager")
-    print("Start processing daily dashboard and line chart")
-    '''Load Transactions from CSV'''
+    print("Start processing daily dashboard")
+    
+    # Load Transactions from CSV (new format: date, ticker, action, amount, quantity, price, source)
     ip_client.load_transactions()
-    '''Download Database from SQLite'''
+    
+    # Save database to CSV for debugging
     ip_client.view_database()
-    '''Show latest ror'''
+    
+    # Generate dashboard tables (YTD, PRV, Hall of Fame)
     ip_client.display_portfolio_ror_latest()
-    '''Plot line Chart'''
-    ip_client.plot_line_chart()
 
 def historical_ytd():
     Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Executing historical_ytd")
@@ -40,7 +47,7 @@ def main():
         arg = sys.argv[1]
         if arg == "-d":
             Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Argument '-d' received")
-            daily_dashboard_and_line()
+            daily_dashboard()
         elif arg == "--ytd":
             Util.log_to_file(__file__, inspect.currentframe().f_lineno, "INFO", "Argument '--ytd' received")
             historical_ytd()

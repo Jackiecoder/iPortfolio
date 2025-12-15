@@ -28,6 +28,7 @@ def view_database():
     viewer.save_daily_cash_to_csv_tabulate(f"{DBVIEWER_PATH}daily_cash_tabulate.csv")
     viewer.save_daily_prices_to_csv_tabulate(f"{DBVIEWER_PATH}daily_prices_tabulate.csv")
     viewer.save_realized_gain_to_csv_tabulate(f"{DBVIEWER_PATH}realized_gains_tabulate.csv")
+    viewer.save_period_returns_to_csv_tabulate(f"{DBVIEWER_PATH}period_returns_tabulate.csv")
     viewer.close()
 
 def clear_table(table_name=None):
@@ -118,38 +119,58 @@ def delete_daily_prices(date):
 #     pd.close()
 
 def display_portfolio_ror_latest():
-    print(f"{title_line} Displaying today's portfolio ror... {title_line}")
+    """
+    Generate three PNG tables:
+    1. YTD Investment Table
+    2. Previous Investment Table
+    3. Hall of Fame Table
+    """
+    print(f"{title_line} Displaying today's portfolio... {title_line}")
     asset_dashboard = AssetDashboard()
     path = OUTPUT_DASHBOARD_PATH
 
     yyyy, mm, dd, time = Util.get_current_time_est_str().split("-")
     today = f"{yyyy}-{mm}-{dd}"
-    ror_df, summary_df, cat_df, compare_df, halloffame_df = asset_dashboard.calculate_ror(today)
+    
+    # Calculate and get the three DataFrames
+    ytd_df, prv_df, halloffame_df = asset_dashboard.calculate_ror(today)
 
     hour, minute, second = time.split(":")
-    print(f"Generating rate of return chart for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_df_as_png(ori_df = ror_df, 
-                      filename=path + "9999-99-99_Total.png",
-                      title=f"Portfolio Rate of Return {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
-    print(f"Generating portfolio summary for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_df_as_png(ori_df = summary_df, 
-                        filename=path + f"9999-99-99_Summary.png",
-                        title=f"Portfolio Summary {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
-
-    print(f"Generating category summary for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_df_as_png(ori_df = cat_df, 
-                        filename=path + f"9999-99-99_Category.png",
-                        title=f"Portfolio Category {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
+    timestamp = f"{yyyy}-{mm}-{dd} {hour}:{minute}:{second}"
     
-    print(f"Generating compare summary for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_compare_df_as_png(ori_df = compare_df, 
-                        filename=path + f"9999-99-99_Compare.png",
-                        title=f"Portfolio Compare {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
-
-    print(f"Generating hall of fame summary for {yyyy}-{mm}-{dd}...")
-    asset_dashboard.save_halloffame_df_as_png(ori_df = halloffame_df,
-                        filename=path + f"9999-99-99_HallOfFame.png",
-                        title=f"Portfolio Hall of Fame {yyyy}-{mm}-{dd} {hour}:{minute}:{second}")
+    # Save YTD Investment Table
+    print(f"Generating YTD Investment table for {today}...")
+    asset_dashboard.save_ytd_df_as_png(
+        ori_df=ytd_df, 
+        filename=path + "YTD_Investment.png",
+        title=f"YTD Investment Table - {timestamp}"
+    )
+    
+    # Save Previous Investment Table
+    print(f"Generating Previous Investment table for {today}...")
+    asset_dashboard.save_prv_df_as_png(
+        ori_df=prv_df, 
+        filename=path + "PRV_Investment.png",
+        title=f"Previous Investment Table - {timestamp}"
+    )
+    
+    # Save Hall of Fame Table
+    print(f"Generating Hall of Fame table for {today}...")
+    asset_dashboard.save_halloffame_df_as_png(
+        ori_df=halloffame_df,
+        filename=path + "HallOfFame.png",
+        title=f"Hall of Fame - {timestamp}"
+    )
+    
+    # Save Portfolio Allocation Pie Chart
+    print(f"Generating Portfolio Allocation pie chart for {today}...")
+    asset_dashboard.save_portfolio_pie_chart(
+        ori_df=prv_df,
+        filename=path + "Portfolio_Allocation.png",
+        title=f"Portfolio Allocation by Category - {timestamp}"
+    )
+    
+    print(f"{title_line} Dashboard generation complete! {title_line}")
 
 # def display_ticker_ror():
 #     print("{title_line} Displaying ticker ror... {title_line}")
@@ -157,14 +178,14 @@ def display_portfolio_ror_latest():
 #     ror_plotter.plot_all_tickers()
 
 def test():
-    # dbv = DatabaseViewer()
-    # pdu = PortfolioDisplayerUtil()
-    # pdu.clear_daily_prices(date="2024-12-16", before=False)
-    # dbv.save_daily_prices_to_csv("./test_daily_prices_1.csv")
-    # pdu.fetch_and_store_price("NVDA", "2024-12-15")
-    # dbv.save_daily_prices_to_csv("./test_daily_prices_2.csv")
+    """Test function to verify dashboard generation"""
     asset_dashboard = AssetDashboard()
     yyyy, mm, dd, time = Util.get_current_time_est_str().split("-")
     today = f"{yyyy}-{mm}-{dd}"
-    ror_df, summary_df, cat_df, compare_df, halloffame_df = asset_dashboard.calculate_ror(today)
+    ytd_df, prv_df, halloffame_df = asset_dashboard.calculate_ror(today)
+    print("=== YTD Investment Table ===")
+    print(ytd_df)
+    print("\n=== Previous Investment Table ===")
+    print(prv_df)
+    print("\n=== Hall of Fame Table ===")
     print(halloffame_df)

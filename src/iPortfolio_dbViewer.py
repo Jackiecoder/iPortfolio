@@ -73,6 +73,17 @@ class DatabaseViewer:
         keys = ["Date", "Ticker", "Gain"]
         self._save_tabulate_to_csv(query, keys, filename)
 
+    def save_period_returns_to_csv_tabulate(self, filename):
+        """Save period_returns table to CSV file with tabulate formatting"""
+        query = "SELECT * FROM period_returns ORDER BY level, name, end_date DESC"
+        keys = ["Level", "Name", "Start Date", "End Date", "Start Value", "End Value", "Cash Flow", "Period Return"]
+        self._save_tabulate_to_csv(query, keys, filename)
+
+    def save_period_returns_to_csv(self, filename):
+        """Save period_returns table to CSV file"""
+        query = "SELECT * FROM period_returns ORDER BY level, name, end_date DESC"
+        self._save_df_to_csv(query, filename)
+
     def view_transactions(self):
         """按日期降序查看交易记录表的数据"""
         with self.conn:

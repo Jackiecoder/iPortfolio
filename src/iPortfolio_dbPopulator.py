@@ -3,13 +3,23 @@ from const import TRANSACTIONS_PATH
 import csv
 import os
 from enum import Enum
+from iPortfolio_util import Util
+
+class ACTION(Enum):
+    """Actions from CSV input"""
+    BUY = "BUY"
+    SELL = "SELL"
+    FEE = "FEE"
+    INCOME = "INCOME"  # Dividend or other income
+    CASH = "CASH"  # Cash balance record
 
 class TRANSACTIONS(Enum):
+    """Internal transaction types for processing"""
     BUY = "buy"
     SELL = "sell"
     DIVIDEND = "dividend"
-    TRANSACTION_FEE = "transaction_fee"
-    CRYPTO_FEE = "crypto_fee"
+    TRANSACTION_FEE = "transaction_fee"  # Cash fee (increases cost basis)
+    CRYPTO_FEE = "crypto_fee"  # Crypto fee (deducts from holdings)
     INVALID = "invalid"
 
 class DbPopulator:
@@ -33,6 +43,7 @@ class DbPopulator:
                     quantity REAL,
                     cost_basis REAL,
                     accumulated_cost REAL DEFAULT 0,
+                    note TEXT,
                     PRIMARY KEY (date, ticker, source)
                 )
             """)
@@ -84,6 +95,29 @@ class DbPopulator:
                 PRIMARY KEY (date, ticker)
                 )
             """)
+            
+            # Create period_returns table for Time-Weighted Return (TWR) and Money-Weighted Return (MWR) calculation
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS period_returns (
+                    start_date TEXT,
+                    end_date TEXT,
+                    level TEXT,
+                    name TEXT,
+                    start_value REAL,
+                    end_value REAL,
+                    cash_flow REAL,
+                    period_return REAL,
+                    PRIMARY KEY (end_date, level, name)
+                )
+            """)
+            
+            # Migration: Add cash_flow column if it doesn't exist (for existing databases)
+            try:
+                self.conn.execute("ALTER TABLE period_returns ADD COLUMN cash_flow REAL")
+                print("Added cash_flow column to period_returns table")
+            except sqlite3.OperationalError:
+                # Column already exists, ignore
+                pass
     
     def _load_stock_splits(self, file_path):
         stock_splits = {}
@@ -96,6 +130,163 @@ class DbPopulator:
                 stock_splits[ticker].append((date, float(before_split), float(after_split)))
         #Util.log(f"Loaded stock splits: {stock_splits}")
         return stock_splits
+
+    def _get_price_for_date(self, ticker, date):
+        """
+        Get price for a ticker on a specific date.
+        First checks database, then fetches from Yahoo Finance if not found.
+        Uses self.conn to avoid database locking issues.
+        """
+        # Check if price exists in database
+        result = self.conn.execute(
+            "SELECT price FROM daily_prices WHERE ticker = ? AND date <= ? ORDER BY date DESC LIMIT 1",
+            (ticker, date)
+        ).fetchone()
+        if result:
+            return result[0]
+        
+        # If not found, fetch from Yahoo Finance and save using our own connection
+        from iPortfolio_dbAccessor import DbAccessor
+        price = DbAccessor._fetch_price_only(ticker, date)
+        
+        if price is not None:
+            # Save using our own connection to avoid "database is locked" error
+            self.conn.execute(
+                "INSERT OR REPLACE INTO daily_prices (date, ticker, price) VALUES (?, ?, ?)",
+                (date, ticker, price)
+            )
+            self.conn.commit()
+            print(f"  -> Saved price {price} for {ticker} on {date}")
+        
+        return price
+
+    def _calculate_and_store_period_returns(self, current_date, prev_date):
+        """
+        Calculate period returns BEFORE applying transactions for current_date.
+        
+        Formula: 
+        - TWR (Period Return): PR = (V_end - V_start) / V_start
+        - MWR uses cash_flow: MWR = (V_end / (V_start + cash_flow)) - 1
+        
+        Where:
+        - V_end = quantity * price at current_date (before any transactions on this day)
+        - V_start = quantity * price at prev_date
+        - cash_flow = net money invested on prev_date (buy transactions)
+        
+        Stores period returns at three levels:
+        - ticker: Individual ticker period returns
+        - category: Aggregated by category
+        - portfolio: Total portfolio period return
+        
+        Note: Cash is EXCLUDED from TWR/MWR calculations.
+        - Cash doesn't generate returns (no price changes)
+        - Only investment holdings from stock_data table are included
+        - Cash is only used for portfolio percentage display (latest balance)
+        """
+        if prev_date is None:
+            # First transaction, no previous state to compare
+            return
+        
+        # Get all tickers with holdings as of prev_date
+        tickers_with_holdings = self.conn.execute("""
+            SELECT DISTINCT ticker, total_quantity 
+            FROM stock_data 
+            WHERE date = ? AND total_quantity > 0
+        """, (prev_date,)).fetchall()
+        
+        if not tickers_with_holdings:
+            return
+        
+        # Get cash flows (net investment) on prev_date per ticker
+        # Positive cost = buy (money invested), negative cost = sell (money withdrawn)
+        ticker_cash_flows = {}
+        cash_flow_results = self.conn.execute("""
+            SELECT ticker, SUM(cost) as net_cost
+            FROM transactions
+            WHERE date = ?
+            GROUP BY ticker
+        """, (prev_date,)).fetchall()
+        
+        for ticker, net_cost in cash_flow_results:
+            ticker_cash_flows[ticker] = net_cost if net_cost else 0
+        
+        # Calculate period returns for each ticker
+        ticker_returns = {}  # {ticker: {'start_value': x, 'end_value': y, 'pr': z, 'cash_flow': w}}
+        category_values = {}  # {category: {'start_value': x, 'end_value': y, 'cash_flow': z}}
+        portfolio_start_value = 0
+        portfolio_end_value = 0
+        portfolio_cash_flow = 0
+        
+        for ticker, quantity in tickers_with_holdings:
+            if quantity <= 0:
+                continue
+                
+            # Get prices
+            price_prev = self._get_price_for_date(ticker, prev_date)
+            price_current = self._get_price_for_date(ticker, current_date)
+            
+            if price_prev is None or price_current is None or price_prev == 0:
+                continue
+            
+            # Calculate values
+            start_value = quantity * price_prev
+            end_value = quantity * price_current
+            cash_flow = ticker_cash_flows.get(ticker, 0)
+            
+            # Period return for this ticker (TWR)
+            period_return = (end_value - start_value) / start_value if start_value > 0 else 0
+            
+            ticker_returns[ticker] = {
+                'start_value': start_value,
+                'end_value': end_value,
+                'cash_flow': cash_flow,
+                'period_return': period_return
+            }
+            
+            # Store ticker-level period return with cash_flow
+            self.conn.execute("""
+                INSERT OR REPLACE INTO period_returns 
+                (start_date, end_date, level, name, start_value, end_value, cash_flow, period_return)
+                VALUES (?, ?, 'ticker', ?, ?, ?, ?, ?)
+            """, (prev_date, current_date, ticker, start_value, end_value, cash_flow, period_return))
+            
+            # Aggregate by category
+            try:
+                category = Util.get_cat_for_ticker_include_deprecated(ticker)
+            except ValueError:
+                category = "Other"
+            
+            if category not in category_values:
+                category_values[category] = {'start_value': 0, 'end_value': 0, 'cash_flow': 0}
+            category_values[category]['start_value'] += start_value
+            category_values[category]['end_value'] += end_value
+            category_values[category]['cash_flow'] += cash_flow
+            
+            # Aggregate for portfolio
+            portfolio_start_value += start_value
+            portfolio_end_value += end_value
+            portfolio_cash_flow += cash_flow
+        
+        # Store category-level period returns
+        for category, values in category_values.items():
+            if values['start_value'] > 0:
+                cat_pr = (values['end_value'] - values['start_value']) / values['start_value']
+                self.conn.execute("""
+                    INSERT OR REPLACE INTO period_returns 
+                    (start_date, end_date, level, name, start_value, end_value, cash_flow, period_return)
+                    VALUES (?, ?, 'category', ?, ?, ?, ?, ?)
+                """, (prev_date, current_date, category, values['start_value'], values['end_value'], values['cash_flow'], cat_pr))
+        
+        # Store portfolio-level period return
+        if portfolio_start_value > 0:
+            portfolio_pr = (portfolio_end_value - portfolio_start_value) / portfolio_start_value
+            self.conn.execute("""
+                INSERT OR REPLACE INTO period_returns 
+                (start_date, end_date, level, name, start_value, end_value, cash_flow, period_return)
+                VALUES (?, ?, 'portfolio', 'TOTAL', ?, ?, ?, ?)
+            """, (prev_date, current_date, portfolio_start_value, portfolio_end_value, portfolio_cash_flow, portfolio_pr))
+        
+        self.conn.commit()
     
     def _adjust_quantity_for_splits(self, ticker, old_date, new_date, old_quantity, old_cost_basis):
         if ticker in self.stock_splits:
@@ -140,15 +331,15 @@ class DbPopulator:
         else:
             return TRANSACTIONS.INVALID
 
-    def _add_transaction(self, date, ticker, cost, quantity, source):
+    def _add_transaction(self, date, ticker, cost, quantity, source, note=""):
         # Since the caller already merge the transactions with same date, ticker and source,
         # we don't need to check for duplicates here.
         cost_basis = cost / quantity if quantity != 0 else 0
         self.accumulated_cost_table[ticker] = self.accumulated_cost_table.get(ticker, 0) + cost if cost > 0 else self.accumulated_cost_table.get(ticker, 0)
         self.conn.execute("""
-            INSERT INTO transactions (date, ticker, source, cost, quantity, cost_basis, accumulated_cost)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (date, ticker, source, cost, quantity, cost_basis, self.accumulated_cost_table[ticker]))
+            INSERT INTO transactions (date, ticker, source, cost, quantity, cost_basis, accumulated_cost, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (date, ticker, source, cost, quantity, cost_basis, self.accumulated_cost_table[ticker], note))
 
     def _update_stock_data(self, date, ticker, source, tran_cost, tran_quantity):
         transaction_type = self._validate_transaction(tran_cost, tran_quantity)
@@ -276,62 +467,205 @@ class DbPopulator:
         # print(f"Cash balance for {date} set to {cash_balance}.")
         
 
+    def _parse_csv_row(self, row):
+        """
+        Parse a CSV row in new format: date, ticker, action, amount, quantity, price, source, note
+        
+        Rules:
+        - action: BUY, SELL, FEE, INCOME, CASH
+        - amount, quantity, price: any 2 required; amount = price * quantity
+        - If all 3 provided, ignore amount and recalculate from price * quantity
+        - note: optional comment for the transaction
+        
+        Returns: (date, ticker, cost, quantity, source, note) or None for CASH action
+        - BUY:    cost=+amount, quantity=+quantity
+        - SELL:   cost=-amount, quantity=-quantity
+        - FEE:    cost=+amount, quantity=0 (cash fee only)
+        - INCOME: cost=-amount (negative = income), quantity=0 (updates realized gains)
+        - CASH:   returns None (handled separately by load_daily_cash_from_csv)
+        """
+        date = row[0].strip()
+        ticker = row[1].strip()
+        action = row[2].strip().upper()
+        source = row[6].strip() if len(row) > 6 else ""
+        note = row[7].strip() if len(row) > 7 else ""
+        
+        # CASH action is handled separately - skip in transaction processing
+        if action == ACTION.CASH.value:
+            return None
+        
+        # Parse amount, quantity, price (handle empty strings)
+        amount_str = row[3].strip() if len(row) > 3 else ""
+        quantity_str = row[4].strip() if len(row) > 4 else ""
+        price_str = row[5].strip() if len(row) > 5 else ""
+        
+        amount = float(amount_str) if amount_str else None
+        quantity = float(quantity_str) if quantity_str else None
+        price = float(price_str) if price_str else None
+        
+        # Calculate missing value: amount = price * quantity
+        # If all 3 provided, ignore amount and use price * quantity
+        if price is not None and quantity is not None:
+            amount = price * quantity
+        elif amount is not None and quantity is not None and quantity != 0:
+            price = amount / quantity
+        elif amount is not None and price is not None and price != 0:
+            quantity = amount / price
+        
+        # For INCOME action, only amount is required
+        if action == ACTION.INCOME.value:
+            if amount is None:
+                raise ValueError(f"INCOME action requires amount. Row: {row}")
+            # INCOME: negative cost (income), no quantity change
+            cost = -abs(amount)
+            qty = 0
+            return date, ticker, cost, qty, source, note
+        
+        # Validate we have the required values for other actions
+        if amount is None and (price is None or quantity is None):
+            raise ValueError(f"Insufficient data: need at least 2 of (amount, quantity, price). Row: {row}")
+        
+        # Convert action to internal cost/quantity representation
+        if action == ACTION.BUY.value:
+            # BUY: cost=+amount, quantity=+quantity
+            cost = abs(amount) if amount else 0
+            qty = abs(quantity) if quantity else 0
+        elif action == ACTION.SELL.value:
+            # SELL: cost=-amount, quantity=-quantity
+            cost = -abs(amount) if amount else 0
+            qty = -abs(quantity) if quantity else 0
+        elif action == ACTION.FEE.value:
+            # FEE: cash fee only (amount required)
+            if amount and amount != 0:
+                cost = abs(amount)
+                qty = 0
+            else:
+                raise ValueError(f"FEE action requires amount. Row: {row}")
+        else:
+            raise ValueError(f"Unknown action: {action}. Expected BUY, SELL, FEE, INCOME, or CASH. Row: {row}")
+        
+        return date, ticker, cost, qty, source, note
+
     def load_transactions_from_csv(self, file_path):
         """
-        从 CSV 文件加载交易记录，并将同一天的交易合并。
+        Load transactions from CSV file in new format:
+        date, ticker, action, amount, quantity, price, source, note
+        
+        Merges transactions with the same date, ticker, and source.
+        Notes are concatenated with '; ' separator when merging.
+        CASH actions are skipped (handled separately by load_daily_cash_from_csv).
         """
         try:
-            source = os.path.splitext(os.path.basename(file_path))[0]
-
             with open(file_path, newline='') as csvfile:
                 reader = csv.reader(csvfile)
                 for row in reader:
-                    date, ticker, cost, quantity = row
-                    cost = float(cost)
-                    quantity = float(quantity)
-                    key = (date, ticker, source)  
+                    if not row or len(row) < 3:
+                        continue  # Skip empty or invalid rows
+                    
+                    result = self._parse_csv_row(row)
+                    if result is None:
+                        continue  # Skip CASH actions
+                    
+                    date, ticker, cost, quantity, source, note = result
+                    key = (date, ticker, source)
 
                     # Merge transactions with the same date, ticker and source
                     if key in self.transactions:
                         self.transactions[key]['cost'] += cost
                         self.transactions[key]['quantity'] += quantity
+                        # Concatenate notes if both exist
+                        if note:
+                            existing_note = self.transactions[key].get('note', '')
+                            if existing_note:
+                                self.transactions[key]['note'] = f"{existing_note}; {note}"
+                            else:
+                                self.transactions[key]['note'] = note
                     else:
-                        self.transactions[key] = {'cost': cost, 'quantity': quantity}
+                        self.transactions[key] = {'cost': cost, 'quantity': quantity, 'note': note}
         except Exception as e:
             exit(f"Error reading CSV file {file_path}: {e}")
 
     def populate_transaction_db(self):
-        # Insert transactions into the database
+        """
+        Process all transactions, calculating period returns before each transaction date.
+        
+        Flow:
+        1. Sort transactions by date (ascending)
+        2. Group transactions by date
+        3. For each date:
+           - Calculate period returns BEFORE applying transactions
+           - Apply all transactions for that date
+        """
         transactions = self.transactions
-        for (date, ticker, source), data in sorted(transactions.items(), key=lambda x: x[0][0]):
-            #Util.log(f"Processing transaction: {date}, {ticker}, {source}, {data['cost']}, {data['quantity']}")
-            self._add_transaction(date, ticker, data['cost'], data['quantity'], source)
-            self._update_stock_data(date, ticker, source, data['cost'], data['quantity'])
-            self._update_realized_gains(date, ticker, source, data['cost'], data['quantity'])
+        
+        # Sort transactions by date
+        sorted_transactions = sorted(transactions.items(), key=lambda x: x[0][0])
+        
+        # Group transactions by date
+        transactions_by_date = {}
+        for (date, ticker, source), data in sorted_transactions:
+            if date not in transactions_by_date:
+                transactions_by_date[date] = []
+            transactions_by_date[date].append({
+                'ticker': ticker,
+                'source': source,
+                'cost': data['cost'],
+                'quantity': data['quantity'],
+                'note': data.get('note', '')
+            })
+        
+        # Process each date in order
+        prev_date = None
+        for date in sorted(transactions_by_date.keys()):
+            # Calculate period returns BEFORE applying today's transactions
+            if prev_date is not None:
+                self._calculate_and_store_period_returns(date, prev_date)
+            
+            # Apply all transactions for this date
+            for trans in transactions_by_date[date]:
+                self._add_transaction(
+                    date, 
+                    trans['ticker'], 
+                    trans['cost'], 
+                    trans['quantity'], 
+                    trans['source'], 
+                    trans['note']
+                )
+                self._update_stock_data(
+                    date, 
+                    trans['ticker'], 
+                    trans['source'], 
+                    trans['cost'], 
+                    trans['quantity']
+                )
+                self._update_realized_gains(
+                    date, 
+                    trans['ticker'], 
+                    trans['source'], 
+                    trans['cost'], 
+                    trans['quantity']
+                )
+            
+            prev_date = date
 
-            # # For sell and dividend, update realized gains and change the quantity of stock_data only
-            # if data['cost'] < 0:
-            #     # only update realized gains and the stock data holding
-            #     self._update_realized_gains(date, ticker, source, data['cost'], data['quantity'])
-            #     self._update_stock_data(date, ticker, source, data['cost'], data['quantity'])
-            # elif cost > 0:
-            #     self._update_stock_data(date, ticker, source, data['cost'], data['quantity'])
-            #     # self._update_future_cost_basis_and_quantity(date, ticker, cost, quantity)
-            # else:
-            #     # cost == 0
-            #     raise ValueError(f"cost cannot be 0: {date}, {ticker}, {source}, {cost}, {data['quantity']}")
-
-        print(f"Successfully loaded transactions")
+        print(f"Successfully loaded transactions with period returns")
         
     def load_daily_cash_from_csv(self, file_path):
         """
-        从 CSV 文件加载每日现金余额。
+        Load daily cash balance from CSV file.
+        New format: date, ticker, action, amount, quantity, price, source
+        For cash entries: ticker should be 'CASH', action is 'BUY', amount is the balance
         """
         with open(file_path, newline='') as csvfile:
             reader = csv.reader(csvfile)
             for row in reader:
-                date, _, cash_balance, _ = row  # 假设格式为 yyyy-mm-dd, cash, amount, 1
-                self._set_daily_cash(date, float(cash_balance))
+                if not row or len(row) < 4:
+                    continue
+                date = row[0].strip()
+                # amount is in column 3 (index 3)
+                amount_str = row[3].strip() if len(row) > 3 else ""
+                cash_balance = float(amount_str) if amount_str else 0
+                self._set_daily_cash(date, cash_balance)
         print(f"Successfully loaded daily cash from {file_path}")
 
     def load_transactions_from_folder(self, folder_path):
